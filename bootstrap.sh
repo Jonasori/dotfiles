@@ -81,6 +81,8 @@ echo ""
 echo "=== OMP ==="
 link omp/agent/config.yml .omp/agent/config.yml
 linkdir omp/agent/extensions .omp/agent/extensions
+# OMP ignores ~/.claude; link the canonical skill tree into its native user root.
+linkdir claude/skills .omp/agent/skills
 if command -v omp >/dev/null 2>&1; then
   # Hibernation waits inside tool_call. Its 17700s cap must stay below this.
   omp config set extensionHandlers.toolCallTimeoutMs 18000000

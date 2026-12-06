@@ -59,9 +59,11 @@ the extension never guesses which account a report belongs to.
 
 `bootstrap.sh` links the extension into `~/.omp/agent/extensions` and sets
 `extensionHandlers.toolCallTimeoutMs` to 18000000ms, above the 17700s maximum
-sleep. Restart existing OMP sessions after installation; already-running
-processes do not import new extensions. Run the focused checks with
-`bun test omp/agent/extensions/tests/hibernate.test.ts`.
+sleep. OMP ignores `~/.claude`, so `bootstrap.sh` also links `claude/skills`
+into `~/.omp/agent/skills`; both agents then share one skill tree, with no
+per-skill symlinks to maintain. Restart existing OMP sessions after
+installation; already-running processes do not import new extensions. Run the
+focused checks with `bun test omp/agent/extensions/tests/hibernate.test.ts`.
 
 ### OMP settings
 
