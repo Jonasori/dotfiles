@@ -80,6 +80,8 @@ scrollback-limit = 10000
 
 # ── Mouse / Scroll ───────────────────────────────────────────
 
+copy-on-select = clipboard
+
 # Keep mouse reporting enabled so scroll events come in as SGR mouse
 # sequences rather than arrow-key fallbacks when an app requests it.
 # (Pi scrolls its output history via pi-sticky-input's mouseScroll mode;
@@ -100,7 +102,7 @@ working-directory = ~/Code
 
 # Apps (Volvo P2 TUI) draw their own copy-count toast; suppress
 # Ghostty's generic bottom-right "copied" splash on its copy actions.
-clipboard-copy = false
+app-notifications = no-clipboard-copy
 
 # Send Option as Alt (ESC-prefixed key events) to terminal apps instead of
 # macOS text input (special characters like å). Required so Herdr's prefix
