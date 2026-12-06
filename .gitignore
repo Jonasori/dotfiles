@@ -30,3 +30,6 @@ claude/skills/synced/
 /.cursor/
 claude/skills/.trash/
 claude/skills/databricks-*
+
+# OMP — lock file written beside the symlinked config.yml
+omp/agent/config.yml.lock

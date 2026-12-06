@@ -1,0 +1,21 @@
+modelRoles:
+  default: opencode-go/deepseek-v4.1-flash:high
+symbolPreset: nerd
+composer:
+  shape: box
+theme:
+  dark: titanium
+  light: light
+setupVersion: 2
+hideThinkingBlock: false
+display:
+  hideToolActivity: true
+  pinnedAgents: collapsed
+  subagentLivePreview: false
+  showTokenUsage: false
+personality: pragmatic
+textVerbosity: low
+task:
+  showResolvedModelBadge: false
+extensionHandlers:
+  toolCallTimeoutMs: 18000000

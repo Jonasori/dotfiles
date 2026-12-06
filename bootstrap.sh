@@ -79,6 +79,7 @@ linkdir pi/agent/skills .pi/agent/skills
 
 echo ""
 echo "=== OMP ==="
+link omp/agent/config.yml .omp/agent/config.yml
 linkdir omp/agent/extensions .omp/agent/extensions
 if command -v omp >/dev/null 2>&1; then
   # Hibernation waits inside tool_call. Its 17700s cap must stay below this.
@@ -154,15 +155,16 @@ else
 fi
 
 echo ""
-echo "=== Git: hide tool-written model preference ==="
-# Claude Code and pi both rewrite their user-scope settings file when you switch
-# model — Claude via /model, pi via Ctrl+S in /model or /thinking — and both files
-# are symlinks into this repo, so every switch dirties the tree. Neither tool has
-# a machine-local settings layer that could absorb it. skip-worktree keeps the
-# files tracked and reviewable while hiding those local edits.
+echo "=== Git: hide tool-written settings ==="
+# Claude Code, pi and OMP all rewrite their user-scope settings file when you
+# change a setting in the tool itself — Claude via /model, pi via Ctrl+S in
+# /model or /thinking, OMP on any settings-panel write — and all three files are
+# symlinks into this repo, so every change dirties the tree. None of the tools
+# has a machine-local settings layer that could absorb it. skip-worktree keeps
+# the files tracked and reviewable while hiding those local edits.
 # To make an intentional edit visible again:
 #   git -C ~/dotfiles update-index --no-skip-worktree <file>
-for f in claude/settings.json pi/agent/settings.json; do
+for f in claude/settings.json pi/agent/settings.json omp/agent/config.yml; do
   if [ "$(git -C "$DOTFILES" ls-files -v "$f" | cut -c1)" = "S" ]; then
     echo "  ok  $f (skip-worktree)"
   else

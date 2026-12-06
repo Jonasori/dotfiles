@@ -63,6 +63,14 @@ sleep. Restart existing OMP sessions after installation; already-running
 processes do not import new extensions. Run the focused checks with
 `bun test omp/agent/extensions/tests/hibernate.test.ts`.
 
+### OMP settings
+
+`omp/agent/config.yml` is the shared settings file, symlinked to
+`~/.omp/agent/config.yml`. OMP rewrites that file whenever a setting changes, so
+`bootstrap.sh` marks it skip-worktree for the same reason as `claude/settings.json`:
+tool-made edits stay out of the tree, and an intentional change needs
+`git update-index --no-skip-worktree omp/agent/config.yml` first.
+
 ### The status line is self-contained
 
 `claude/statusline/` is a standalone Bun script that needs only `bun` and
