@@ -90,6 +90,13 @@ check the other. It needs `bun`.
 Both are referenced by absolute path in `settings.json`, so unlike the other
 Claude files they are **not** symlinked by `bootstrap.sh`.
 
+### Antigravity
+
+`bootstrap.sh` links `claude/skills` into `~/.gemini/config/skills`, and
+`bin/sync-agent-wrappers` links `AGENTS.md` into `~/.gemini/AGENTS.md`. Both
+paths are shared across the Antigravity App, CLI, and IDE. Antigravity caps
+individual rule files at 24,000 bytes, so keep `AGENTS.md` under that limit.
+
 ### Bootstrap wires the symlinks
 
 `settings.json`, `keybindings.json`, `commands/`, `hooks/`, and `skills/` are
@@ -98,8 +105,8 @@ available at `~/.claude/`, add a `link`/`linkdir` line to `bootstrap.sh` and
 re-run it.
 
 Agent instruction files are the exception. `~/.claude/CLAUDE.md`,
-`~/.codex/AGENTS.md`, `~/.pi/agent/AGENTS.md`, and
-`~/.pi/agent/APPEND_SYSTEM.md` belong to `bin/sync-agent-wrappers`, which
+`~/.codex/AGENTS.md`, `~/.pi/agent/AGENTS.md`, `~/.pi/agent/APPEND_SYSTEM.md`,
+and `~/.gemini/AGENTS.md` belong to `bin/sync-agent-wrappers`, which
 `bootstrap.sh` calls; adding `link` lines for them here makes the two scripts
 fight.
 

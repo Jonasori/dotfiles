@@ -26,6 +26,10 @@ ln -sf "$DOTFILES/pi/agent/APPEND_SYSTEM.md" "$HOME/.pi/agent/APPEND_SYSTEM.md"
 mkdir -p "$HOME/.codex"
 ln -sf "$AGENTS" "$HOME/.codex/AGENTS.md"
 
+# Antigravity (App, CLI, IDE) user-level AGENTS.md.
+mkdir -p "$HOME/.gemini"
+ln -sf "$AGENTS" "$HOME/.gemini/AGENTS.md"
+
 # Remove legacy/unused wrappers so they don't leak into other harnesses.
 rm -f "$HOME/.cursorrules"
 rm -f "$HOME/.cursor/rules/global.mdc"

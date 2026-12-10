@@ -101,12 +101,17 @@ linkdir claude/hooks .claude/hooks
 linkdir claude/skills .claude/skills
 
 echo ""
+echo "=== Antigravity ==="
+# Antigravity ignores ~/.claude; link the canonical skill tree into its global config root.
+linkdir claude/skills .gemini/config/skills
+
+echo ""
 echo "=== Agent instructions ==="
 # One owner for these: bin/sync-agent-wrappers points ~/.claude/CLAUDE.md,
-# ~/.codex/AGENTS.md and ~/.pi/agent/AGENTS.md at the canonical AGENTS.md, links
-# ~/.pi/agent/APPEND_SYSTEM.md, and removes wrappers we no longer keep. Do not add
-# `link` lines for those files here — the two scripts would fight over them and
-# leave dangling symlinks.
+# ~/.codex/AGENTS.md, ~/.pi/agent/AGENTS.md and ~/.gemini/AGENTS.md at the
+# canonical AGENTS.md, links ~/.pi/agent/APPEND_SYSTEM.md, and removes wrappers
+# we no longer keep. Do not add `link` lines for those files here — the two
+# scripts would fight over them and leave dangling symlinks.
 "$DOTFILES/bin/sync-agent-wrappers"
 echo "  ok  agent instruction wrappers"
 
