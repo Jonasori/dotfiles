@@ -73,6 +73,23 @@ focused checks with `bun test omp/agent/extensions/tests/hibernate.test.ts`.
 tool-made edits stay out of the tree, and an intentional change needs
 `git update-index --no-skip-worktree omp/agent/config.yml` first.
 
+### OMP status line
+
+OMP has a native, configurable status line; `omp/agent/config.yml` sets
+`composer.shape: claude` so the right group rides the rule above the prompt and
+the left group renders below it. The right group carries the OpenCode Go
+subscription windows — 5-hour, weekly, and monthly — followed by context and
+the clock; the left group carries the model, mode, working directory, git
+branch, and PR. The `usage` segment reads the active model provider's limits
+through OMP's auth service, so it needs no external command, credential export,
+or `omp usage` subprocess. `statusLine.preset: custom` is required for the
+explicit segment lists; OMP's stock presets do not combine this layout.
+
+OMP refreshes the usage segment on its normal five-minute cache cycle. With
+multiple OpenCode Go keys, the native segment can show the first key that
+reports successfully rather than the key serving the current request;
+`hibernate.ts` still reads the session's active credential.
+
 ### The status line is self-contained
 
 `claude/statusline/` is a standalone Bun script that needs only `bun` and

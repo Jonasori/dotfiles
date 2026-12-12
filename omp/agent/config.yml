@@ -2,7 +2,27 @@ modelRoles:
   default: opencode-go/deepseek-v4.1-flash:high
 symbolPreset: nerd
 composer:
-  shape: box
+  shape: claude
+statusLine:
+  preset: custom
+  separator: powerline-thin
+  leftSegments: [pi, vim, model, mode, collab, stream, path, git, pr]
+  rightSegments: [usage, context_pct, time, session_name]
+  segmentOptions:
+    model:
+      showThinkingLevel: true
+    path:
+      abbreviate: true
+      maxLength: 40
+      stripWorkPrefix: true
+    git:
+      showBranch: true
+      showStaged: true
+      showUnstaged: true
+      showUntracked: true
+    time:
+      format: 24h
+      showSeconds: false
 theme:
   dark: titanium
   light: light
