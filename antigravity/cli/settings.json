@@ -1,0 +1,11 @@
+{
+  "colorScheme": "colorblind-friendly dark",
+  "statusLine": {
+    "type": "command",
+    "command": "bun $HOME/dotfiles/antigravity/statusline.ts"
+  },
+  "title": {
+    "type": "command",
+    "command": "bun $HOME/dotfiles/antigravity/title.ts"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "hibernate": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "bun $HOME/dotfiles/antigravity/hibernate.hook.ts",
+        "timeout": 18000
+      }
+    ]
+  },
+  "dock-badge-bell": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "cat >/dev/null; $HOME/dotfiles/claude/hooks/DockBadgeBell.hook.sh; printf '{\"decision\":\"allow\"}\\n'",
+        "timeout": 5
+      }
+    ]
+  }
+}

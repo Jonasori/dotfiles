@@ -109,10 +109,29 @@ Claude files they are **not** symlinked by `bootstrap.sh`.
 
 ### Antigravity
 
-`bootstrap.sh` links `claude/skills` into `~/.gemini/config/skills`, and
-`bin/sync-agent-wrappers` links `AGENTS.md` into `~/.gemini/AGENTS.md`. Both
-paths are shared across the Antigravity App, CLI, and IDE. Antigravity caps
-individual rule files at 24,000 bytes, so keep `AGENTS.md` under that limit.
+`bootstrap.sh` links `claude/skills` into `~/.gemini/config/skills`,
+`antigravity/hooks.json` into `~/.gemini/config/hooks.json`, and
+`antigravity/cli/settings.json` into `~/.gemini/antigravity-cli/settings.json`
+(marked `skip-worktree` since `agy` rewrites it on `/config` changes).
+`bin/sync-agent-wrappers` links `AGENTS.md` into `~/.gemini/AGENTS.md`.
+Antigravity caps individual rule files at 24,000 bytes, so keep `AGENTS.md`
+under that limit.
+
+`antigravity/hibernate.hook.ts` applies the same 5-hour hibernation via a
+`PreInvocation` hook (`timeout: 18000s`) for both `gemini-5h` and `3p-5h`
+buckets, using the same `HIBERNATE_*` env vars and defaults as Claude Code and
+OMP, and `antigravity/hooks.json` also rings `claude/hooks/DockBadgeBell.hook.sh`
+on `Stop`. In `agy`, `antigravity/statusline.ts` renders the same responsive
+4-mode status bar as Claude Code (reusing `claude/statusline/git.ts` and
+`refresh.ts` for git, location, weather, and quotes), includes a `CONFIRM`
+badge, slash-command reminders (`/boost`, `/goal`, `/swarm`, `/teamwork`,
+`/run-workflow`, `/plan`, `/grill-me`, `/effort`), republishes native `quota`
+JSON to `/tmp/agy-statusline-usage-$USER.json`, and displays the `HIBERNATING`
+countdown banner while sleeping. `antigravity/title.ts` sets the terminal tab
+title from workspace, conversation title, agent state, and hibernation state.
+In headless runs or the Antigravity App, the hibernate hook falls back to a
+throttled `agy usage --json` call. Run the focused checks with
+`bun test antigravity/tests/hibernate.test.ts`.
 
 ### Bootstrap wires the symlinks
 

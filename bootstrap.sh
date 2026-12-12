@@ -104,6 +104,8 @@ echo ""
 echo "=== Antigravity ==="
 # Antigravity ignores ~/.claude; link the canonical skill tree into its global config root.
 linkdir claude/skills .gemini/config/skills
+link antigravity/hooks.json .gemini/config/hooks.json
+link antigravity/cli/settings.json .gemini/antigravity-cli/settings.json
 
 echo ""
 echo "=== Agent instructions ==="
@@ -171,7 +173,7 @@ echo "=== Git: hide tool-written settings ==="
 # the files tracked and reviewable while hiding those local edits.
 # To make an intentional edit visible again:
 #   git -C ~/dotfiles update-index --no-skip-worktree <file>
-for f in claude/settings.json pi/agent/settings.json omp/agent/config.yml; do
+for f in claude/settings.json pi/agent/settings.json omp/agent/config.yml antigravity/cli/settings.json; do
   if [ "$(git -C "$DOTFILES" ls-files -v "$f" | cut -c1)" = "S" ]; then
     echo "  ok  $f (skip-worktree)"
   else
