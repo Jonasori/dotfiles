@@ -1,9 +1,32 @@
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { AuthCredential, UsageLimit, UsageReport } from "@oh-my-pi/pi-ai";
 
 const STATUS_KEY = "hibernate";
 const FIVE_HOUR_MS = 18_000_000;
 const USAGE_TIMEOUT_MS = 10_000;
+
+/** Publish a sleep for the Paseo usage-matrix plugin; the statusline is OMP-only. */
+function statePath(): string {
+	return `/tmp/omp-hibernate-${process.env.USER ?? "anon"}`;
+}
+
+function publishState(wakeAtMs: number, pct: number): void {
+	try {
+		writeFileSync(statePath(), `${Math.round(wakeAtMs / 1000)} ${pct} ${process.pid}\n`);
+	} catch {
+		/* the banner is a courtesy; never stop the hibernation itself */
+	}
+}
+
+function clearState(): void {
+	try {
+		const parts = readFileSync(statePath(), "utf8").trim().split(/\s+/);
+		if (parts[2] === String(process.pid)) unlinkSync(statePath());
+	} catch {
+		/* already gone or owned by another sleeping hook */
+	}
+}
 
 export interface HibernationDecision {
 	sleepMs: number;
@@ -137,12 +160,14 @@ export default function hibernate(pi: ExtensionAPI): void {
 			let finished = false;
 			const wakeAt = Date.now() + decision.sleepMs;
 			const pct = Math.round(decision.pct * 10) / 10;
+			publishState(wakeAt, pct);
 			const finish = () => {
 				if (finished) return;
 				finished = true;
 				if (timeout) ctx.clearTimer(timeout);
 				if (countdown) ctx.clearTimer(countdown);
 				ctx.ui.setStatus(STATUS_KEY, undefined);
+				clearState();
 				pending = undefined;
 				cancel = undefined;
 				resolve();

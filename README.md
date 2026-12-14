@@ -133,6 +133,22 @@ In headless runs or the Antigravity App, the hibernate hook falls back to a
 throttled `agy usage --json` call. Run the focused checks with
 `bun test antigravity/tests/hibernate.test.ts`.
 
+### Paseo tuning plugin
+
+`paseo/tuned/` is the single Paseo plugin: sidebar usage matrix plus the OMP
+Workflowz composer toggle. It is not symlinked into `~/.paseo`; `bootstrap.sh`
+runs `paseo/install-plugin.sh`, which installs or reloads it from the dotfiles
+path into the local Paseo daemon and enables plugins if needed.
+
+The plugin is host-side. A client-only machine — including a work laptop after
+Settings → host → **Remove localhost connection** — has no local Paseo daemon,
+so `install-plugin.sh` skips it. Use the web app on such a machine and connect
+to the Mac/khazad hosts; they serve the plugin. Clients allow **Paseo Tuned**
+once per host.
+
+If you change the plugin, run `bun install && bun run typecheck` in
+`paseo/tuned/` and re-run `bootstrap.sh` (or `paseo/install-plugin.sh`).
+
 ### Bootstrap wires the symlinks
 
 `settings.json`, `keybindings.json`, `commands/`, `hooks/`, and `skills/` are

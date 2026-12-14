@@ -1,0 +1,8 @@
+{
+  "id": "paseo-tuned",
+  "name": "Paseo Tuned",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.21.3"
+  }
+}

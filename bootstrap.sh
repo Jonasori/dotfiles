@@ -164,6 +164,10 @@ else
 fi
 
 echo ""
+echo "=== Paseo ==="
+"$DOTFILES/paseo/install-plugin.sh"
+
+echo ""
 echo "=== Git: hide tool-written settings ==="
 # Claude Code, pi and OMP all rewrite their user-scope settings file when you
 # change a setting in the tool itself — Claude via /model, pi via Ctrl+S in
