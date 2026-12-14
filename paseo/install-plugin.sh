@@ -8,6 +8,8 @@ DOTFILES="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGIN_DIR="$DOTFILES/paseo/tuned"
 PLUGIN_ID="paseo-tuned"
 
+chmod +x "$PLUGIN_DIR/bin/guard.mjs"
+
 if ! command -v paseo >/dev/null 2>&1; then
   echo "  skip paseo not installed"
   exit 0
