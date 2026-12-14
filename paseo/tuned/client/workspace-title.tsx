@@ -13,13 +13,31 @@ import { useEffect, useMemo } from "react";
 import {
   AUTO_TITLE_MARKER,
   AUTO_TITLE_VALUE,
+  RENAME_SEQ_MARKER,
+  extractLatestTimelineRename,
   hasAppliedMarker,
   nonEmpty,
+  renameKey,
+  type TimelineRenameEntry,
 } from "../shared/workspace-title";
 
 const CLIENT_GRACE_MS = 1500;
-const inFlightWorkspaces = new Set<string>();
-const appliedWorkspaces = new Set<string>();
+const TIMELINE_TAIL_LIMIT = 200;
+
+const workspaceQueues = new Map<string, Promise<void>>();
+const appliedUntitledWorkspaces = new Set<string>();
+const checkedAgentActivity = new Map<string, string>();
+const appliedRenameKeys = new Map<string, string>();
+
+function enqueueWorkspaceTask(workspaceKey: string, task: () => Promise<void>): Promise<void> {
+  const previous = workspaceQueues.get(workspaceKey) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(task);
+  workspaceQueues.set(workspaceKey, next);
+  void next.finally(() => {
+    if (workspaceQueues.get(workspaceKey) === next) workspaceQueues.delete(workspaceKey);
+  });
+  return next;
+}
 
 export interface ClientTitleWorkspace {
   title?: string | null;
@@ -28,6 +46,16 @@ export interface ClientTitleWorkspace {
 }
 
 export interface ClientTitleApi {
+  agents: {
+    ref(agent: AgentRef): {
+      timeline: {
+        refetch(options?: {
+          direction?: "tail" | "before" | "after";
+          limit?: number;
+        }): Promise<{ entries: readonly TimelineRenameEntry[] }>;
+      };
+    };
+  };
   workspaces: {
     ref(workspace: WorkspaceRef): {
       refresh(): Promise<ClientTitleWorkspace | null>;
@@ -37,16 +65,11 @@ export interface ClientTitleApi {
   };
 }
 
-function isUntitledWorkspace(workspace: PluginWorkspaceSnapshot): boolean {
-  return (
-    !workspace.background &&
-    !workspace.archivingAt &&
-    !nonEmpty(workspace.title) &&
-    !hasAppliedMarker(workspace.metadata)
-  );
+function isActiveWorkspace(workspace: PluginWorkspaceSnapshot): boolean {
+  return !workspace.background && !workspace.archivingAt;
 }
 
-const UNTITLED_WORKSPACES_QUERY = { where: isUntitledWorkspace } as const;
+const ACTIVE_WORKSPACES_QUERY = { where: isActiveWorkspace } as const;
 
 export function graceWaitMs(createdAt: string | null, now = Date.now()): number {
   if (!createdAt) return CLIENT_GRACE_MS;
@@ -55,6 +78,55 @@ export function graceWaitMs(createdAt: string | null, now = Date.now()): number 
   return Math.max(0, CLIENT_GRACE_MS - (now - createdMs));
 }
 
+/**
+ * Syncs an explicit `/rename <title>` (or `/name <title>`) from the agent's
+ * timeline onto its workspace across any connected host. Overwrites Paseo's
+ * auto-generated default title when a new rename seq appears, while preserving
+ * manual Paseo UI renames made afterward.
+ */
+export async function syncTimelineRenameToWorkspace(
+  paseo: ClientTitleApi,
+  workspaceRef: WorkspaceRef,
+  agentRef: AgentRef,
+): Promise<boolean> {
+  const timeline = await paseo.agents.ref(agentRef).timeline.refetch({
+    direction: "tail",
+    limit: TIMELINE_TAIL_LIMIT,
+  });
+  const rename = extractLatestTimelineRename(timeline.entries);
+  if (!rename) return false;
+
+  const key = renameKey(agentRef.id, rename.seq);
+  if (appliedRenameKeys.get(workspaceRef.key) === key) return false;
+
+  const handle = paseo.workspaces.ref(workspaceRef);
+  const current = await handle.refresh();
+  if (!current || current.archivedAt) return false;
+  if (current.metadata?.[RENAME_SEQ_MARKER] === key) {
+    appliedRenameKeys.set(workspaceRef.key, key);
+    return false;
+  }
+
+  if (nonEmpty(current.title) !== rename.title) {
+    await handle.setTitle(rename.title);
+  }
+  appliedRenameKeys.set(workspaceRef.key, key);
+  try {
+    await handle.setMetadata({
+      [RENAME_SEQ_MARKER]: key,
+      [AUTO_TITLE_MARKER]: "rename",
+      [AUTO_TITLE_VALUE]: rename.title,
+    });
+  } catch {
+    /* older hosts may not support workspace metadata */
+  }
+  return true;
+}
+
+/**
+ * Fills an untitled workspace (`title: null`, falling back to branch `main`)
+ * from its single visible chat's `agent.title`.
+ */
 export async function applyClientWorkspaceTitle(
   paseo: ClientTitleApi,
   workspaceRef: WorkspaceRef,
@@ -80,7 +152,7 @@ export async function applyClientWorkspaceTitle(
   return true;
 }
 
-function SingleAgentWorkspaceTitle({
+function SingleAgentWorkspaceSync({
   workspaceRef,
   agentRef,
 }: {
@@ -88,50 +160,66 @@ function SingleAgentWorkspaceTitle({
   agentRef: AgentRef;
 }) {
   const paseo = usePaseo();
-  const agentTitle = useAgent(agentRef, (agent) => nonEmpty(agent.title));
+  const agent = useAgent(agentRef, (item) => ({
+    title: nonEmpty(item.title),
+    activity: `${item.lastActivityAt}|${item.updatedAt}`,
+  }));
   const workspace = useWorkspace(workspaceRef, (item) => ({
     title: nonEmpty(item.title),
     applied: hasAppliedMarker(item.metadata),
     createdAt: item.createdAt,
   }));
 
+  const hasWorkspace = workspace !== null;
+  const agentActivity = agent?.activity ?? null;
+
+  // 1. Propagate `/rename <name>` from the agent timeline onto the workspace.
   useEffect(() => {
-    if (!agentTitle || !workspace || workspace.title || workspace.applied) return;
-    if (appliedWorkspaces.has(workspaceRef.key) || inFlightWorkspaces.has(workspaceRef.key)) return;
+    if (!agentActivity || !hasWorkspace) return;
+    if (checkedAgentActivity.get(agentRef.key) === agentActivity) return;
+
+    void enqueueWorkspaceTask(workspaceRef.key, async () => {
+      if (checkedAgentActivity.get(agentRef.key) === agentActivity) return;
+      try {
+        await syncTimelineRenameToWorkspace(paseo, workspaceRef, agentRef);
+        checkedAgentActivity.set(agentRef.key, agentActivity);
+      } catch (error) {
+        console.error(`paseo-tuned: failed to sync rename for ${workspaceRef.key}`, error);
+      }
+    });
+  }, [agentActivity, agentRef, hasWorkspace, paseo, workspaceRef]);
+
+  // 2. Fill untitled workspaces (`title: null`, showing branch `main`) from `agent.title`.
+  useEffect(() => {
+    if (!agent?.title || !workspace || workspace.title || workspace.applied) return;
+    if (appliedUntitledWorkspaces.has(workspaceRef.key)) return;
 
     let cancelled = false;
     const waitMs = graceWaitMs(workspace.createdAt);
+    const title = agent.title;
     const timer = setTimeout(() => {
-      if (
-        cancelled ||
-        appliedWorkspaces.has(workspaceRef.key) ||
-        inFlightWorkspaces.has(workspaceRef.key)
-      ) {
-        return;
-      }
-      inFlightWorkspaces.add(workspaceRef.key);
-      void applyClientWorkspaceTitle(paseo, workspaceRef, agentTitle)
-        .then((applied) => {
-          if (applied) appliedWorkspaces.add(workspaceRef.key);
-        })
-        .catch((error) => {
+      if (cancelled || appliedUntitledWorkspaces.has(workspaceRef.key)) return;
+      void enqueueWorkspaceTask(workspaceRef.key, async () => {
+        if (appliedUntitledWorkspaces.has(workspaceRef.key)) return;
+        try {
+          const applied = await applyClientWorkspaceTitle(paseo, workspaceRef, title);
+          if (applied) appliedUntitledWorkspaces.add(workspaceRef.key);
+        } catch (error) {
           console.error(`paseo-tuned: failed to title workspace ${workspaceRef.key}`, error);
-        })
-        .finally(() => {
-          inFlightWorkspaces.delete(workspaceRef.key);
-        });
+        }
+      });
     }, waitMs);
 
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [agentTitle, paseo, workspace, workspaceRef]);
+  }, [agent?.title, paseo, workspace, workspaceRef]);
 
   return null;
 }
 
-function UntitledWorkspaceTitle({ workspaceRef }: { workspaceRef: WorkspaceRef }) {
+function ActiveWorkspaceSync({ workspaceRef }: { workspaceRef: WorkspaceRef }) {
   const query = useMemo(
     () => ({
       hosts: [workspaceRef.hostId] as const,
@@ -144,13 +232,13 @@ function UntitledWorkspaceTitle({ workspaceRef }: { workspaceRef: WorkspaceRef }
   if (agents.length !== 1) return null;
   const [agentRef] = agents;
   if (!agentRef) return null;
-  return <SingleAgentWorkspaceTitle workspaceRef={workspaceRef} agentRef={agentRef} />;
+  return <SingleAgentWorkspaceSync workspaceRef={workspaceRef} agentRef={agentRef} />;
 }
 
 /**
- * Watches untitled workspaces across every connected host — including newly
- * added hosts that do not have `paseo-tuned` installed — and fills the
- * workspace title from its single visible chat once one has a title.
+ * Watches active workspaces across every connected host — including newly added
+ * hosts that do not have `paseo-tuned` installed — to propagate `/rename`
+ * commands and fill untitled workspaces from their single visible chat.
  */
 export function WorkspaceTitleSync() {
   const hosts = useHosts();
@@ -158,13 +246,13 @@ export function WorkspaceTitleSync() {
     () => new Set(hosts.filter((host) => host.status === "online").map((host) => host.serverId)),
     [hosts],
   );
-  const untitledWorkspaces = useWorkspaces(UNTITLED_WORKSPACES_QUERY);
+  const workspaces = useWorkspaces(ACTIVE_WORKSPACES_QUERY);
 
   return (
     <>
-      {untitledWorkspaces.map((ref) =>
+      {workspaces.map((ref) =>
         onlineHostIds.has(ref.hostId) ? (
-          <UntitledWorkspaceTitle key={ref.key} workspaceRef={ref} />
+          <ActiveWorkspaceSync key={ref.key} workspaceRef={ref} />
         ) : null,
       )}
     </>

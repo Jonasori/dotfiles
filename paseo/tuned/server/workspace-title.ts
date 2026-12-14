@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   AUTO_TITLE_MARKER,
   AUTO_TITLE_VALUE,
+  CUSTOM_TITLE_MARKER,
   canUpgradeAgentTitle,
   hasAppliedMarker,
   nonEmpty,
@@ -107,12 +108,17 @@ async function findClaudeTranscript(sessionId: string, cwd: string): Promise<str
   return null;
 }
 
+interface ClaudeTranscriptTitles {
+  customTitle: string | null;
+  aiTitle: string | null;
+}
+
 /**
  * Claude's import list uses the last explicit `/rename` (`custom-title`), then
- * the last generated title (`ai-title`). Match that order so the workspace gets
- * the same title the user saw before importing.
+ * the last generated title (`ai-title`). Keep them separate so an explicit
+ * `/rename` can replace Paseo's auto-generated default title too.
  */
-async function readClaudeTranscriptTitle(filePath: string): Promise<string | null> {
+async function readClaudeTranscriptTitles(filePath: string): Promise<ClaudeTranscriptTitles> {
   let customTitle: string | null = null;
   let aiTitle: string | null = null;
   const stream = createReadStream(filePath, { encoding: "utf8" });
@@ -137,7 +143,7 @@ async function readClaudeTranscriptTitle(filePath: string): Promise<string | nul
     lines.close();
     stream.destroy();
   }
-  return customTitle ?? aiTitle;
+  return { customTitle, aiTitle };
 }
 
 async function readRange(filePath: string, start: number, length: number): Promise<string> {
@@ -187,15 +193,22 @@ async function readOmpTranscriptTitle(filePath: string): Promise<string | null> 
   return title;
 }
 
-export async function transcriptChatTitle(agent: TitleAgent): Promise<string | null> {
+export interface TranscriptTitleInfo {
+  /** Explicit `/rename` from the provider transcript, if any. */
+  explicitTitle: string | null;
+  /** Best transcript title (explicit rename, else generated title). */
+  title: string | null;
+}
+
+export async function transcriptChatTitleInfo(agent: TitleAgent): Promise<TranscriptTitleInfo> {
   const persistence = agent.persistence;
-  if (!persistence) return null;
+  if (!persistence) return { explicitTitle: null, title: null };
   if (persistence.provider === "claude") {
     const file = await findClaudeTranscript(persistence.sessionId, agent.cwd);
     if (file) {
       try {
-        const title = await readClaudeTranscriptTitle(file);
-        if (title) return title;
+        const { customTitle, aiTitle } = await readClaudeTranscriptTitles(file);
+        return { explicitTitle: customTitle, title: customTitle ?? aiTitle };
       } catch {
         /* fall back to the agent title */
       }
@@ -204,32 +217,28 @@ export async function transcriptChatTitle(agent: TitleAgent): Promise<string | n
     if (persistence.nativeHandle) {
       try {
         const title = await readOmpTranscriptTitle(persistence.nativeHandle);
-        if (title) return title;
+        if (title) return { explicitTitle: null, title };
       } catch {
         /* fall back to the agent title */
       }
     }
   }
-  return null;
+  return { explicitTitle: null, title: null };
+}
+
+export async function transcriptChatTitle(agent: TitleAgent): Promise<string | null> {
+  return (await transcriptChatTitleInfo(agent)).title;
 }
 
 export async function chatTitle(agent: TitleAgent): Promise<string | null> {
   return (await transcriptChatTitle(agent)) ?? nonEmpty(agent.title);
 }
 
-function needsTitleWork(workspace: TitleWorkspace): boolean {
-  if (workspace.archivedAt) return false;
-  if (nonEmpty(workspace.title)) {
-    return canUpgradeAgentTitle(workspace.title, workspace.metadata);
-  }
-  return !hasAppliedMarker(workspace.metadata);
-}
-
 async function fillWorkspaceTitle(
   workspaceRef: ReturnType<PaseoTitleApi["workspaces"]["ref"]>,
   agent: TitleAgent,
 ): Promise<void> {
-  const transcriptTitle = await transcriptChatTitle(agent);
+  const { explicitTitle, title: transcriptTitle } = await transcriptChatTitleInfo(agent);
   const title = transcriptTitle ?? nonEmpty(agent.title);
   if (!title) return;
 
@@ -237,6 +246,26 @@ async function fillWorkspaceTitle(
   if (!current || current.archivedAt) return;
 
   const existingTitle = nonEmpty(current.title);
+
+  // Explicit `/rename` (`custom-title`) replaces Paseo's auto-generated default
+  // title, but only once per distinct custom title so manual Paseo UI renames
+  // made afterward stay intact.
+  if (explicitTitle && current.metadata?.[CUSTOM_TITLE_MARKER] !== explicitTitle) {
+    if (existingTitle !== explicitTitle) {
+      await workspaceRef.setTitle(explicitTitle);
+    }
+    try {
+      await workspaceRef.setMetadata({
+        [CUSTOM_TITLE_MARKER]: explicitTitle,
+        [AUTO_TITLE_MARKER]: "rename",
+        [AUTO_TITLE_VALUE]: explicitTitle,
+      });
+    } catch {
+      /* the marker only records auto-applied state */
+    }
+    return;
+  }
+
   if (existingTitle) {
     if (!transcriptTitle || transcriptTitle === existingTitle) return;
     if (!canUpgradeAgentTitle(current.title, current.metadata)) return;
@@ -311,7 +340,7 @@ export function repairWorkspaceTitle(
   return runRepairOnce(workspaceId, async () => {
     const workspaceRef = paseo.workspaces.ref(workspaceId);
     const workspace = await workspaceRef.refresh().catch(() => null);
-    if (!workspace || !needsTitleWork(workspace)) return;
+    if (!workspace || workspace.archivedAt) return;
 
     const agent = await waitForAgent(paseo, agentId);
     if (!agent) return;
@@ -319,7 +348,7 @@ export function repairWorkspaceTitle(
   });
 }
 
-async function listUntitledWorkspaces(paseo: PaseoTitleApi): Promise<TitleWorkspace[]> {
+async function listActiveWorkspaces(paseo: PaseoTitleApi): Promise<TitleWorkspace[]> {
   const workspaces: TitleWorkspace[] = [];
   let cursor: string | undefined;
   for (;;) {
@@ -328,7 +357,7 @@ async function listUntitledWorkspaces(paseo: PaseoTitleApi): Promise<TitleWorksp
       page: { limit: PAGE_LIMIT, ...(cursor ? { cursor } : {}) },
     });
     for (const workspace of page.entries) {
-      if (workspace.background || !needsTitleWork(workspace)) {
+      if (workspace.background || workspace.archivedAt) {
         continue;
       }
       workspaces.push(workspace);
@@ -366,7 +395,7 @@ async function listWorkspaceAgents(
 export async function reconcileUntitledWorkspaceTitles(
   paseo: PaseoTitleApi,
 ): Promise<void> {
-  for (const workspace of await listUntitledWorkspaces(paseo)) {
+  for (const workspace of await listActiveWorkspaces(paseo)) {
     try {
       const agents = await listWorkspaceAgents(paseo, workspace.id);
       const [agent] = agents;
