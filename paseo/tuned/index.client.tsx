@@ -1,6 +1,16 @@
-import type { PluginClientContext } from "@getpaseo/plugin/client";
+import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { UsageMatrixItem, UsageMatrixScreen } from "./client/matrix";
 import { WorkflowzToggle } from "./client/workflowz";
+import { WorkspaceTitleSync } from "./client/workspace-title";
+
+function SidebarFooter(props: PluginSidebarItemProps) {
+  return (
+    <>
+      <UsageMatrixItem {...props} />
+      <WorkspaceTitleSync />
+    </>
+  );
+}
 
 export default function contribute(client: PluginClientContext) {
   client.addComposerItem({ id: "workflowz", Component: WorkflowzToggle });
@@ -12,7 +22,7 @@ export default function contribute(client: PluginClientContext) {
   client.addSidebarFooterItem({
     id: "usage-matrix",
     title: "Usage matrix",
-    Component: UsageMatrixItem,
+    Component: SidebarFooter,
   });
   return () => {};
 }

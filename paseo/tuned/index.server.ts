@@ -2,8 +2,12 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { fixImportedWorkspaceTitle } from "./server/import-title";
 import { snapshot } from "./server/snapshot";
+import {
+  type PaseoTitleApi,
+  reconcileUntitledWorkspaceTitles,
+  repairWorkspaceTitle,
+} from "./server/workspace-title";
 import { snapshotRpc } from "./shared/snapshot";
 
 const GUARD_PROVIDERS: Record<string, true> = { claude: true, omp: true };
@@ -20,12 +24,27 @@ if (!existsSync(GUARD_PATH)) {
 }
 
 export default function contribute(server: PluginServerContext) {
-  server.handle(snapshotRpc, () => snapshot());
+  let reconciliationStarted = false;
+  const reconcileOnce = (paseo: PaseoTitleApi) => {
+    if (reconciliationStarted) return;
+    reconciliationStarted = true;
+    void reconcileUntitledWorkspaceTitles(paseo).catch((error) => {
+      console.error("paseo-tuned: failed to reconcile workspace titles", error);
+    });
+  };
+
+  server.handle(snapshotRpc, (_, { paseo }) => {
+    // The sidebar polls this request whenever Paseo is open, so it also
+    // kicks the one-time repair pass for workspaces that are already untitled.
+    reconcileOnce(paseo);
+    return snapshot();
+  });
   server.addHook("agent.open.before", async ({ request }, context) => {
-    if (request.reason === "import" && request.workspaceId) {
-      void fixImportedWorkspaceTitle(context.paseo, request.agentId, request.workspaceId).catch(
+    reconcileOnce(context.paseo);
+    if (request.workspaceId && !request.background && request.purpose === "interactive") {
+      void repairWorkspaceTitle(context.paseo, request.agentId, request.workspaceId).catch(
         (error) => {
-          console.error("paseo-tuned: failed to title imported workspace", error);
+          console.error("paseo-tuned: failed to title workspace", error);
         },
       );
     }
@@ -35,6 +54,13 @@ export default function contribute(server: PluginServerContext) {
       env: { ...request.env, PASEO_TUNED_OPEN_REASON: request.reason },
       wrap: [GUARD_PATH],
     };
+  });
+  server.addHook("agent.turn.after", async ({ agent }, context) => {
+    if (agent.workspaceId && !agent.background && !agent.parentAgentId) {
+      void repairWorkspaceTitle(context.paseo, agent.id, agent.workspaceId).catch((error) => {
+        console.error("paseo-tuned: failed to title workspace", error);
+      });
+    }
   });
   return () => {};
 }

@@ -4,7 +4,7 @@ import {
   type PluginScreenProps,
   type PluginSidebarItemProps,
 } from "@getpaseo/plugin/client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { snapshotRpc } from "../shared/snapshot";
 
@@ -18,7 +18,12 @@ type UsageWindow = {
   usedPct?: number | null;
   remainingPct?: number | null;
   resetsAt?: string | null;
-  tone?: string;
+};
+
+type UsageReport = {
+  status?: string;
+  planLabel?: string;
+  windows?: UsageWindow[];
 };
 
 type ReportEntry = {
@@ -26,11 +31,8 @@ type ReportEntry = {
   sourceId: string;
   sourceLabel: string;
   account?: { label?: string };
-  report?: {
-    status?: string;
-    planLabel?: string;
-    windows?: UsageWindow[];
-  };
+  report?: UsageReport;
+  lastSuccessful?: { fetchedAt?: string; report?: UsageReport };
 };
 
 type HibernateStatusItem = {
@@ -41,8 +43,9 @@ type HibernateStatusItem = {
 };
 
 type Cell = {
-  pct: number | null;
+  remaining: number | null;
   tone: Tone;
+  resetsAt: string | null;
 };
 
 type Row = {
@@ -54,9 +57,9 @@ type Row = {
 };
 
 const EMPTY_CELLS: Record<WindowSlot, Cell> = {
-  "5h": { pct: null, tone: "muted" },
-  wk: { pct: null, tone: "muted" },
-  mo: { pct: null, tone: "muted" },
+  "5h": { remaining: null, tone: "muted", resetsAt: null },
+  wk: { remaining: null, tone: "muted", resetsAt: null },
+  mo: { remaining: null, tone: "muted", resetsAt: null },
 };
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -80,18 +83,15 @@ function slotOf(windowId: string): WindowSlot | null {
   return null;
 }
 
-function usedPctOf(window: UsageWindow): number | null {
-  if (typeof window.usedPct === "number") return window.usedPct;
-  if (typeof window.remainingPct === "number") return 100 - window.remainingPct;
+function remainingPctOf(window: UsageWindow): number | null {
+  if (typeof window.remainingPct === "number") return window.remainingPct;
+  if (typeof window.usedPct === "number") return 100 - window.usedPct;
   return null;
 }
 
-function toneOf(window: UsageWindow, pct: number): Tone {
-  if (window.tone === "ok" || window.tone === "warning" || window.tone === "danger") {
-    return window.tone;
-  }
-  if (pct >= 90) return "danger";
-  if (pct >= 70) return "warning";
+function toneOf(remaining: number): Tone {
+  if (remaining <= 10) return "danger";
+  if (remaining <= 30) return "warning";
   return "ok";
 }
 
@@ -102,13 +102,19 @@ function scopedSuffix(window: UsageWindow): string {
   return window.label.replace(/^weekly\s*·\s*/i, "").trim();
 }
 
+function usableReport(entry: ReportEntry): UsageReport | null {
+  if (entry.report?.status === "available") return entry.report;
+  if (entry.lastSuccessful?.report?.status === "available") return entry.lastSuccessful.report;
+  return null;
+}
+
 function rowIdentity(
   entry: ReportEntry,
   window: UsageWindow,
 ): { key: string; label: string; sublabel?: string } {
   const sourceId = entry.sourceId;
   const account = entry.account?.label?.trim();
-  const plan = entry.report?.planLabel?.trim();
+  const plan = usableReport(entry)?.planLabel?.trim();
   const source = entry.sourceLabel || PROVIDER_LABELS[sourceId] || sourceId;
 
   if (sourceId === "antigravity") {
@@ -145,12 +151,13 @@ export function buildRows(reports: readonly ReportEntry[]): Row[] {
   const rows = new Map<string, Row>();
 
   for (const entry of reports) {
-    if (entry.report?.status !== "available") continue;
-    for (const window of entry.report.windows ?? []) {
+    const report = usableReport(entry);
+    if (!report) continue;
+    for (const window of report.windows ?? []) {
       const slot = slotOf(window.id);
       if (!slot) continue;
-      const pct = usedPctOf(window);
-      if (pct === null) continue;
+      const remaining = remainingPctOf(window);
+      if (remaining === null) continue;
       const identity = rowIdentity(entry, window);
       const row =
         rows.get(identity.key) ??
@@ -163,8 +170,12 @@ export function buildRows(reports: readonly ReportEntry[]): Row[] {
         } satisfies Row);
       const current = row.cells[slot];
       // Prefer the unscoped window when both shapes describe the same cell.
-      if (current.pct === null || window.id !== "weekly") {
-        row.cells[slot] = { pct, tone: toneOf(window, pct) };
+      if (current.remaining === null || window.id !== "weekly") {
+        row.cells[slot] = {
+          remaining,
+          tone: toneOf(remaining),
+          resetsAt: window.resetsAt ?? null,
+        };
       }
       rows.set(identity.key, row);
     }
@@ -179,6 +190,85 @@ export function buildRows(reports: readonly ReportEntry[]): Row[] {
   });
 }
 
+type SnapshotState = {
+  reports: ReportEntry[];
+  hibernate: HibernateStatusItem[];
+  updatedAt: number | null;
+  error: string | null;
+};
+
+type SnapshotCall = (input: {}) => Promise<{
+  reports: unknown;
+  hibernate: HibernateStatusItem[];
+  error: string | null;
+}>;
+
+const INITIAL_SNAPSHOT: SnapshotState = {
+  reports: [],
+  hibernate: [],
+  updatedAt: null,
+  error: null,
+};
+
+let snapshotState: SnapshotState = INITIAL_SNAPSHOT;
+const snapshotListeners = new Set<() => void>();
+let stopTimer: (() => void) | null = null;
+let pollUsers = 0;
+let pollInFlight: Promise<void> | null = null;
+
+function updateSnapshot(next: SnapshotState): void {
+  snapshotState = next;
+  for (const listener of snapshotListeners) listener();
+}
+
+function subscribeSnapshot(listener: () => void): () => void {
+  snapshotListeners.add(listener);
+  return () => {
+    snapshotListeners.delete(listener);
+  };
+}
+
+function loadSnapshot(call: SnapshotCall): Promise<void> {
+  if (pollInFlight) return pollInFlight;
+  pollInFlight = (async () => {
+    try {
+      const result = await call({});
+      const incoming = result.reports as ReportEntry[];
+      const reports = incoming.length > 0 ? incoming : snapshotState.reports;
+      updateSnapshot({
+        reports,
+        hibernate: result.hibernate,
+        updatedAt: result.error ? snapshotState.updatedAt : Date.now(),
+        error: result.error,
+      });
+    } catch (cause) {
+      updateSnapshot({
+        ...snapshotState,
+        error: cause instanceof Error ? cause.message : String(cause),
+      });
+    } finally {
+      pollInFlight = null;
+    }
+  })();
+  return pollInFlight;
+}
+
+function startPolling(call: SnapshotCall): () => void {
+  pollUsers += 1;
+  if (pollUsers === 1) {
+    void loadSnapshot(call);
+    const timer = setInterval(() => void loadSnapshot(call), 60_000);
+    stopTimer = () => clearInterval(timer);
+  }
+  return () => {
+    pollUsers -= 1;
+    if (pollUsers === 0 && stopTimer !== null) {
+      stopTimer();
+      stopTimer = null;
+    }
+  };
+}
+
 function useSnapshot(): {
   rows: Row[];
   hibernate: HibernateStatusItem[];
@@ -186,35 +276,20 @@ function useSnapshot(): {
   error: string | null;
 } {
   const call = useRpc(snapshotRpc);
-  const [reports, setReports] = useState<ReportEntry[]>([]);
-  const [hibernate, setHibernate] = useState<HibernateStatusItem[]>([]);
-  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const state = useSyncExternalStore(
+    subscribeSnapshot,
+    () => snapshotState,
+    () => snapshotState,
+  );
 
-  useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const result = await call({});
-        if (!alive) return;
-        setReports(result.reports as unknown as ReportEntry[]);
-        setHibernate(result.hibernate);
-        setUpdatedAt(Date.now());
-        setError(result.error);
-      } catch (cause) {
-        if (!alive) return;
-        setError(cause instanceof Error ? cause.message : String(cause));
-      }
-    };
-    void load();
-    const timer = setInterval(() => void load(), 60_000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [call]);
+  useEffect(() => startPolling(call), [call]);
 
-  return { rows: useMemo(() => buildRows(reports), [reports]), hibernate, updatedAt, error };
+  return {
+    rows: useMemo(() => buildRows(state.reports), [state.reports]),
+    hibernate: state.hibernate,
+    updatedAt: state.updatedAt,
+    error: state.error,
+  };
 }
 
 function remaining(wakeAt: number | null): string {
@@ -226,16 +301,33 @@ function remaining(wakeAt: number | null): string {
   return `${minutes}m`;
 }
 
+function resetCountdown(resetsAt: string | null, now: number): string | null {
+  if (!resetsAt) return null;
+  const resetMs = Date.parse(resetsAt);
+  if (!Number.isFinite(resetMs)) return null;
+  const ms = resetMs - now;
+  if (ms <= 0) return null;
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "<1m";
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
 function UsageCell({
   cell,
   theme,
   large,
+  now,
 }: {
   cell: Cell;
   theme: PluginHostProps["theme"];
   large: boolean;
+  now: number;
 }) {
-  const pct = cell.pct;
+  const remaining = cell.remaining;
+  const countdown = resetCountdown(cell.resetsAt, now);
   const color =
     cell.tone === "danger"
       ? theme.colors.statusDanger
@@ -248,47 +340,64 @@ function UsageCell({
     <View
       style={{
         flex: 1,
-        height: large ? 28 : 20,
+        height: large ? 35 : 28,
         marginHorizontal: 2,
         borderRadius: 4,
         backgroundColor: theme.colors.surface2,
         borderWidth: 1,
-        borderColor: pct === null ? theme.colors.border : color,
+        borderColor: remaining === null ? theme.colors.border : color,
         overflow: "hidden",
         justifyContent: "center",
         alignItems: "center",
+        paddingBottom: 3,
       }}
     >
-      {pct !== null ? (
+      {remaining !== null ? (
         <View
           style={{
             position: "absolute",
             left: 0,
             bottom: 0,
             top: 0,
-            width: `${Math.max(0, Math.min(100, pct))}%`,
+            width: `${Math.max(0, Math.min(100, remaining))}%`,
             backgroundColor: `${color}22`,
           }}
         />
       ) : null}
-      <Text
-        style={{
-          color: pct === null ? theme.colors.foregroundMuted : color,
-          fontSize: large ? 12 : 10,
-          fontWeight: "600",
-          fontVariant: ["tabular-nums"] as const,
-        }}
-      >
-        {pct === null ? "—" : `${Math.round(pct)}%`}
-      </Text>
-      {pct !== null ? (
+      {remaining !== null ? (
+        <>
+          <Text
+            style={{
+              color,
+              fontSize: large ? 13 : 11,
+              lineHeight: large ? 16 : 13,
+              fontWeight: "600",
+              fontVariant: ["tabular-nums"] as const,
+            }}
+          >
+            {`${Math.round(remaining)}%`}
+          </Text>
+          <Text
+            style={{
+              color: theme.colors.foregroundMuted,
+              fontSize: large ? 10 : 9,
+              lineHeight: large ? 12 : 10,
+              fontWeight: "500",
+              fontVariant: ["tabular-nums"] as const,
+            }}
+          >
+            {countdown ?? "\u00A0"}
+          </Text>
+        </>
+      ) : null}
+      {remaining !== null ? (
         <View
           style={{
             position: "absolute",
             left: 0,
             bottom: 0,
             height: 2,
-            width: `${Math.max(0, Math.min(100, pct))}%`,
+            width: `${Math.max(0, Math.min(100, remaining))}%`,
             backgroundColor: color,
           }}
         />
@@ -307,10 +416,13 @@ export function UsageMatrix({
   onOpen?: () => void;
 }) {
   const { rows, hibernate, updatedAt, error } = useSnapshot();
+  const now = Date.now();
   const sleeping = hibernate
     .map((item) => {
       const label = PROVIDER_LABELS[item.provider] ?? item.provider;
-      return `${label} ${Math.round(item.pct ?? 0)}% · ${remaining(item.wakeAt)}`;
+      const leftPct =
+        item.pct === null ? null : Math.max(0, Math.min(100, 100 - item.pct));
+      return `${label}${leftPct === null ? "" : ` ${Math.round(leftPct)}%`} · ${remaining(item.wakeAt)}`;
     })
     .filter(Boolean);
 
@@ -326,7 +438,7 @@ export function UsageMatrix({
         borderWidth: 1,
         borderRadius: 8,
         padding: large ? 14 : 8,
-        gap: large ? 6 : 3,
+        gap: large ? 7 : 4,
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between" }}>
@@ -387,7 +499,13 @@ export function UsageMatrix({
               ) : null}
             </View>
             {(["5h", "wk", "mo"] as const).map((slot) => (
-              <UsageCell key={slot} cell={row.cells[slot]} theme={theme} large={large} />
+              <UsageCell
+                key={slot}
+                cell={row.cells[slot]}
+                theme={theme}
+                large={large}
+                now={now}
+              />
             ))}
           </View>
         ))
@@ -441,8 +559,10 @@ export function UsageMatrixScreen({ theme, layout }: PluginScreenProps) {
       </Text>
       <UsageMatrix theme={theme} large />
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-        One row per provider and account, one column per window. The bar and color track used
-        percentage; 😴 marks a hibernate hook currently sleeping. Data refreshes every 60 seconds.
+        One row per provider and account, one column per window. Each percentage is what is left
+        before the limit, green when there is room and red when little remains; the time under it
+        is how long until that window resets. Gray cells have no data for that window; 😴 marks a
+        hibernate hook currently sleeping. Data refreshes every 60 seconds.
       </Text>
     </ScrollView>
   );

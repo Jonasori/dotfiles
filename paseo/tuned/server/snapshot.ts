@@ -8,6 +8,8 @@ const HOME = process.env["HOME"] ?? "/home/kalshi";
 const PASEO = process.env["PASEO_CLI"] ?? "paseo";
 const REFRESH_MS = 5 * 60_000;
 let lastRefreshAt = 0;
+let lastReports: UsageSnapshot["reports"] = [];
+let inFlight: Promise<UsageSnapshot> | null = null;
 
 const STATE_FILES = [
   ["claude", "claude-hibernate"],
@@ -77,13 +79,40 @@ async function usageReports(): Promise<UsageSnapshot["reports"]> {
   return (Array.isArray(parsed) ? parsed : []) as UsageSnapshot["reports"];
 }
 
-export async function snapshot(): Promise<UsageSnapshot> {
-  let reports: UsageSnapshot["reports"] = [];
+function hasUsableReport(entry: UsageSnapshot["reports"][number]): boolean {
+  return (
+    entry.report?.status === "available" ||
+    entry.lastSuccessful?.report?.status === "available"
+  );
+}
+
+function mergeReports(
+  previous: UsageSnapshot["reports"],
+  incoming: UsageSnapshot["reports"],
+): UsageSnapshot["reports"] {
+  if (incoming.length === 0) return previous;
+  const cached = new Map(previous.map((entry) => [entry.id, entry]));
+  return incoming.map((entry) => {
+    const prior = cached.get(entry.id);
+    return !hasUsableReport(entry) && prior && hasUsableReport(prior) ? prior : entry;
+  });
+}
+
+async function loadSnapshot(): Promise<UsageSnapshot> {
   let error: string | null = null;
   try {
-    reports = await usageReports();
+    lastReports = mergeReports(lastReports, await usageReports());
   } catch (cause) {
     error = cause instanceof Error ? cause.message : String(cause);
   }
-  return { reports, hibernate: hibernateStatus(), error };
+  return { reports: lastReports, hibernate: hibernateStatus(), error };
+}
+
+export function snapshot(): Promise<UsageSnapshot> {
+  if (!inFlight) {
+    inFlight = loadSnapshot().finally(() => {
+      inFlight = null;
+    });
+  }
+  return inFlight;
 }

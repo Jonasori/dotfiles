@@ -11,17 +11,23 @@ const usageWindowSchema = z.object({
   tone: z.string().optional(),
 });
 
+const usageReportDataSchema = z.object({
+  status: z.string(),
+  planLabel: z.string().optional(),
+  windows: z.array(usageWindowSchema).optional(),
+});
+
 const usageReportSchema = z.object({
   id: z.string(),
   sourceId: z.string(),
   sourceLabel: z.string(),
   account: z.object({ label: z.string().optional() }).optional(),
   icon: z.string().optional(),
-  report: z
+  report: usageReportDataSchema.optional(),
+  lastSuccessful: z
     .object({
-      status: z.string(),
-      planLabel: z.string().optional(),
-      windows: z.array(usageWindowSchema).optional(),
+      fetchedAt: z.string().optional(),
+      report: usageReportDataSchema.optional(),
     })
     .optional(),
 });
