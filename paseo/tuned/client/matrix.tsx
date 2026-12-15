@@ -9,6 +9,7 @@ import {
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { snapshotRpc, type HibernateStatusItem } from "../shared/snapshot";
+import { usageColor } from "./usage-color";
 import {
   buildRowsFromHosts,
   mergeProviderUsages,
@@ -251,14 +252,12 @@ function UsageCell({
 }) {
   const remaining = cell.remaining;
   const countdown = resetCountdown(cell.resetsAt, now);
-  const color =
-    cell.tone === "danger"
-      ? theme.colors.statusDanger
-      : cell.tone === "warning"
-        ? theme.colors.statusWarning
-        : cell.tone === "ok"
-          ? theme.colors.statusSuccess
-          : theme.colors.foregroundMuted;
+  const color = usageColor(remaining, {
+    success: theme.colors.statusSuccess,
+    warning: theme.colors.statusWarning,
+    danger: theme.colors.statusDanger,
+    muted: theme.colors.foregroundMuted,
+  });
   return (
     <View
       style={{

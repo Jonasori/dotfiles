@@ -1,5 +1,4 @@
 export type WindowSlot = "5h" | "wk" | "mo";
-export type Tone = "ok" | "warning" | "danger" | "muted";
 
 export type UsageWindow = {
   id: string;
@@ -43,7 +42,6 @@ export type HostProviders = {
 
 export type Cell = {
   remaining: number | null;
-  tone: Tone;
   resetsAt: string | null;
 };
 
@@ -56,9 +54,9 @@ export type Row = {
 };
 
 const EMPTY_CELLS: Record<WindowSlot, Cell> = {
-  "5h": { remaining: null, tone: "muted", resetsAt: null },
-  wk: { remaining: null, tone: "muted", resetsAt: null },
-  mo: { remaining: null, tone: "muted", resetsAt: null },
+  "5h": { remaining: null, resetsAt: null },
+  wk: { remaining: null, resetsAt: null },
+  mo: { remaining: null, resetsAt: null },
 };
 
 export const PROVIDER_LABELS: Record<string, string> = {
@@ -112,12 +110,6 @@ export function remainingPctOf(window: UsageWindow): number | null {
     return Math.max(0, Math.min(100, 100 - window.usedPct));
   }
   return null;
-}
-
-function toneOf(remaining: number): Tone {
-  if (remaining <= 10) return "danger";
-  if (remaining <= 30) return "warning";
-  return "ok";
 }
 
 function scopedSuffix(window: UsageWindow): string {
@@ -264,7 +256,6 @@ export function buildRows(reports: readonly ReportEntry[]): Row[] {
       if (row.cells[slot].remaining === null) {
         row.cells[slot] = {
           remaining,
-          tone: toneOf(remaining),
           resetsAt: window.resetsAt ?? null,
         };
       }
