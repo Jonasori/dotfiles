@@ -1,295 +1,218 @@
 import {
+  getPaseoClient,
+  useHosts,
   useRpc,
   type PluginHostProps,
   type PluginScreenProps,
   type PluginSidebarItemProps,
 } from "@getpaseo/plugin/client";
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { snapshotRpc } from "../shared/snapshot";
+import { snapshotRpc, type HibernateStatusItem } from "../shared/snapshot";
+import {
+  buildRowsFromHosts,
+  mergeProviderUsages,
+  PROVIDER_LABELS,
+  type Cell,
+  type ProviderUsage,
+  type Row,
+} from "./usage-rows";
 
-type WindowSlot = "5h" | "wk" | "mo";
-type Tone = "ok" | "warning" | "danger" | "muted";
-
-type UsageWindow = {
-  id: string;
-  label: string;
-  shortLabel?: string;
-  usedPct?: number | null;
-  remainingPct?: number | null;
-  resetsAt?: string | null;
-};
-
-type UsageReport = {
-  status?: string;
-  planLabel?: string;
-  windows?: UsageWindow[];
-};
-
-type ReportEntry = {
-  id: string;
-  sourceId: string;
-  sourceLabel: string;
-  account?: { label?: string };
-  report?: UsageReport;
-  lastSuccessful?: { fetchedAt?: string; report?: UsageReport };
-};
-
-type HibernateStatusItem = {
-  provider: string;
-  wakeAt: number | null;
-  pct: number | null;
-  pid: number | null;
-};
-
-type Cell = {
-  remaining: number | null;
-  tone: Tone;
-  resetsAt: string | null;
-};
-
-type Row = {
-  key: string;
-  sourceId: string;
-  label: string;
-  sublabel?: string;
-  cells: Record<WindowSlot, Cell>;
-};
-
-const EMPTY_CELLS: Record<WindowSlot, Cell> = {
-  "5h": { remaining: null, tone: "muted", resetsAt: null },
-  wk: { remaining: null, tone: "muted", resetsAt: null },
-  mo: { remaining: null, tone: "muted", resetsAt: null },
-};
-
-const PROVIDER_LABELS: Record<string, string> = {
-  claude: "Claude",
-  antigravity: "Antigravity",
-  omp: "Oh My Pi",
-};
-
-function providerRank(sourceId: string): number {
-  if (sourceId === "claude") return 0;
-  if (sourceId === "antigravity") return 1;
-  if (sourceId === "omp") return 2;
-  return 3;
-}
-
-function slotOf(windowId: string): WindowSlot | null {
-  const id = windowId.toLowerCase();
-  if (id.includes("month")) return "mo";
-  if (id.includes("week") || id.includes("7d")) return "wk";
-  if (id.includes("5h") || id.includes("five_hour") || id.includes("rolling")) return "5h";
-  return null;
-}
-
-function remainingPctOf(window: UsageWindow): number | null {
-  if (typeof window.remainingPct === "number") return window.remainingPct;
-  if (typeof window.usedPct === "number") return 100 - window.usedPct;
-  return null;
-}
-
-function toneOf(remaining: number): Tone {
-  if (remaining <= 10) return "danger";
-  if (remaining <= 30) return "warning";
-  return "ok";
-}
-
-function scopedSuffix(window: UsageWindow): string {
-  if (window.id.startsWith("weekly_model_")) {
-    return window.label.replace(/^weekly\s*·\s*/i, "").trim();
-  }
-  return window.label.replace(/^weekly\s*·\s*/i, "").trim();
-}
-
-function usableReport(entry: ReportEntry): UsageReport | null {
-  if (entry.report?.status === "available") return entry.report;
-  if (entry.lastSuccessful?.report?.status === "available") return entry.lastSuccessful.report;
-  return null;
-}
-
-function rowIdentity(
-  entry: ReportEntry,
-  window: UsageWindow,
-): { key: string; label: string; sublabel?: string } {
-  const sourceId = entry.sourceId;
-  const account = entry.account?.label?.trim();
-  const plan = usableReport(entry)?.planLabel?.trim();
-  const source = entry.sourceLabel || PROVIDER_LABELS[sourceId] || sourceId;
-
-  if (sourceId === "antigravity") {
-    const prefix = window.id.startsWith("gemini")
-      ? "gemini"
-      : window.id.startsWith("3p")
-        ? "3p"
-        : "other";
-    return {
-      key: `${sourceId}:${prefix}`,
-      label: "Antigravity",
-      sublabel: prefix === "gemini" ? "Gemini" : prefix === "3p" ? "Claude/GPT" : "other",
-    };
-  }
-
-  if (window.id.startsWith("weekly_") && window.id !== "weekly") {
-    return {
-      key: `${sourceId}:${window.id}`,
-      label: source,
-      sublabel: scopedSuffix(window) || "scoped",
-    };
-  }
-
-  const sublabel = sourceId === "claude" ? (plan ?? account) : account;
-  return {
-    key: `${sourceId}:${account ?? "default"}`,
-    label: source,
-    ...(sublabel && sublabel !== source ? { sublabel } : {}),
-  };
-}
-
-/** One row per provider/account and one cell per unscoped time window. */
-export function buildRows(reports: readonly ReportEntry[]): Row[] {
-  const rows = new Map<string, Row>();
-
-  for (const entry of reports) {
-    const report = usableReport(entry);
-    if (!report) continue;
-    for (const window of report.windows ?? []) {
-      const slot = slotOf(window.id);
-      if (!slot) continue;
-      const remaining = remainingPctOf(window);
-      if (remaining === null) continue;
-      const identity = rowIdentity(entry, window);
-      const row =
-        rows.get(identity.key) ??
-        ({
-          key: identity.key,
-          sourceId: entry.sourceId,
-          label: identity.label,
-          ...(identity.sublabel ? { sublabel: identity.sublabel } : {}),
-          cells: { ...EMPTY_CELLS },
-        } satisfies Row);
-      const current = row.cells[slot];
-      // Prefer the unscoped window when both shapes describe the same cell.
-      if (current.remaining === null || window.id !== "weekly") {
-        row.cells[slot] = {
-          remaining,
-          tone: toneOf(remaining),
-          resetsAt: window.resetsAt ?? null,
-        };
-      }
-      rows.set(identity.key, row);
-    }
-  }
-
-  return [...rows.values()].sort((left, right) => {
-    const rank = providerRank(left.sourceId) - providerRank(right.sourceId);
-    if (rank !== 0) return rank;
-    return `${left.label} ${left.sublabel ?? ""}`.localeCompare(
-      `${right.label} ${right.sublabel ?? ""}`,
-    );
-  });
-}
-
-type SnapshotState = {
-  reports: ReportEntry[];
-  hibernate: HibernateStatusItem[];
+type HostUsage = {
+  providers: ProviderUsage[];
   updatedAt: number | null;
   error: string | null;
 };
 
-type SnapshotCall = (input: {}) => Promise<{
-  reports: unknown;
-  hibernate: HibernateStatusItem[];
+type UsageStore = {
+  hosts: Record<string, HostUsage>;
+  updatedAt: number | null;
   error: string | null;
-}>;
+};
 
-const INITIAL_SNAPSHOT: SnapshotState = {
-  reports: [],
-  hibernate: [],
+type HostFetchResult = {
+  serverId: string;
+  providers?: ProviderUsage[];
+  error?: string;
+};
+
+const INITIAL_USAGE_STORE: UsageStore = {
+  hosts: {},
   updatedAt: null,
   error: null,
 };
 
-let snapshotState: SnapshotState = INITIAL_SNAPSHOT;
-const snapshotListeners = new Set<() => void>();
-let stopTimer: (() => void) | null = null;
-let pollUsers = 0;
-let pollInFlight: Promise<void> | null = null;
+let usageStore: UsageStore = INITIAL_USAGE_STORE;
+const usageListeners = new Set<() => void>();
+const hostRequests = new Map<string, Promise<HostFetchResult>>();
+let stopUsageTimer: (() => void) | null = null;
+let usagePollUsers = 0;
+let activeUsageHosts: string[] = [];
 
-function updateSnapshot(next: SnapshotState): void {
-  snapshotState = next;
-  for (const listener of snapshotListeners) listener();
+function getUsageStoreSnapshot(): UsageStore {
+  return usageStore;
 }
 
-function subscribeSnapshot(listener: () => void): () => void {
-  snapshotListeners.add(listener);
+function updateUsageStore(next: UsageStore): void {
+  usageStore = next;
+  for (const listener of usageListeners) listener();
+}
+
+function subscribeUsage(listener: () => void): () => void {
+  usageListeners.add(listener);
   return () => {
-    snapshotListeners.delete(listener);
+    usageListeners.delete(listener);
   };
 }
 
-function loadSnapshot(call: SnapshotCall): Promise<void> {
-  if (pollInFlight) return pollInFlight;
-  pollInFlight = (async () => {
+function fetchHostUsage(serverId: string): Promise<HostFetchResult> {
+  const pending = hostRequests.get(serverId);
+  if (pending) return pending;
+  const request = (async (): Promise<HostFetchResult> => {
     try {
-      const result = await call({});
-      const incoming = result.reports as ReportEntry[];
-      const reports = incoming.length > 0 ? incoming : snapshotState.reports;
-      updateSnapshot({
-        reports,
-        hibernate: result.hibernate,
-        updatedAt: result.error ? snapshotState.updatedAt : Date.now(),
-        error: result.error,
-      });
+      const result = await getPaseoClient(serverId).providers.listUsage();
+      return { serverId, providers: result.providers as ProviderUsage[] };
     } catch (cause) {
-      updateSnapshot({
-        ...snapshotState,
+      return {
+        serverId,
         error: cause instanceof Error ? cause.message : String(cause),
-      });
+      };
     } finally {
-      pollInFlight = null;
+      hostRequests.delete(serverId);
     }
   })();
-  return pollInFlight;
+  hostRequests.set(serverId, request);
+  return request;
 }
 
-function startPolling(call: SnapshotCall): () => void {
-  pollUsers += 1;
-  if (pollUsers === 1) {
-    void loadSnapshot(call);
-    const timer = setInterval(() => void loadSnapshot(call), 60_000);
-    stopTimer = () => clearInterval(timer);
+async function refreshUsageHosts(serverIds: readonly string[]): Promise<void> {
+  if (serverIds.length === 0) {
+    updateUsageStore({ ...usageStore });
+    return;
+  }
+  const results = await Promise.all([...serverIds].sort().map(fetchHostUsage));
+  const now = Date.now();
+  const hosts = { ...usageStore.hosts };
+  let succeeded = 0;
+  let lastError: string | null = null;
+  for (const result of results) {
+    const prior = usageStore.hosts[result.serverId];
+    if (result.providers !== undefined) {
+      succeeded += 1;
+      hosts[result.serverId] = {
+        providers: mergeProviderUsages(prior?.providers ?? [], result.providers),
+        updatedAt: now,
+        error: null,
+      };
+    } else {
+      const message = result.error ?? "Usage unavailable";
+      lastError = message;
+      hosts[result.serverId] = {
+        providers: prior?.providers ?? [],
+        updatedAt: prior?.updatedAt ?? null,
+        error: message,
+      };
+    }
+  }
+  updateUsageStore({
+    hosts,
+    updatedAt: succeeded > 0 ? now : usageStore.updatedAt,
+    error: succeeded === 0 ? lastError : null,
+  });
+}
+
+function startUsagePolling(serverIds: readonly string[]): () => void {
+  usagePollUsers += 1;
+  activeUsageHosts = [...serverIds].sort();
+  void refreshUsageHosts(activeUsageHosts);
+  if (usagePollUsers === 1) {
+    const timer = setInterval(() => void refreshUsageHosts(activeUsageHosts), 60_000);
+    stopUsageTimer = () => clearInterval(timer);
   }
   return () => {
-    pollUsers -= 1;
-    if (pollUsers === 0 && stopTimer !== null) {
-      stopTimer();
-      stopTimer = null;
+    usagePollUsers -= 1;
+    if (usagePollUsers === 0 && stopUsageTimer !== null) {
+      stopUsageTimer();
+      stopUsageTimer = null;
     }
   };
 }
 
-function useSnapshot(): {
+function useUsageRows(): {
   rows: Row[];
-  hibernate: HibernateStatusItem[];
   updatedAt: number | null;
   error: string | null;
+  ready: boolean;
 } {
-  const call = useRpc(snapshotRpc);
-  const state = useSyncExternalStore(
-    subscribeSnapshot,
-    () => snapshotState,
-    () => snapshotState,
+  const hosts = useHosts();
+  const hostKey = useMemo(
+    () =>
+      hosts
+        .map((host) => host.serverId)
+        .sort()
+        .join("\n"),
+    [hosts],
+  );
+  const hostIds = useMemo(() => (hostKey ? hostKey.split("\n") : []), [hostKey]);
+  const onlineKey = useMemo(
+    () =>
+      hosts
+        .filter((host) => host.status === "online")
+        .map((host) => host.serverId)
+        .sort()
+        .join("\n"),
+    [hosts],
+  );
+  const onlineIds = useMemo(() => (onlineKey ? onlineKey.split("\n") : []), [onlineKey]);
+  const store = useSyncExternalStore(
+    subscribeUsage,
+    getUsageStoreSnapshot,
+    getUsageStoreSnapshot,
   );
 
-  useEffect(() => startPolling(call), [call]);
+  useEffect(() => startUsagePolling(onlineIds), [onlineKey]);
+
+  const rows = useMemo(
+    () => buildRowsFromHosts(store.hosts, hostIds),
+    [store, hostKey],
+  );
 
   return {
-    rows: useMemo(() => buildRows(state.reports), [state.reports]),
-    hibernate: state.hibernate,
-    updatedAt: state.updatedAt,
-    error: state.error,
+    rows,
+    updatedAt: store.updatedAt,
+    error: store.error,
+    ready: store.updatedAt !== null,
   };
+}
+
+function useHibernate(): HibernateStatusItem[] {
+  const call = useRpc(snapshotRpc);
+  const [hibernate, setHibernate] = useState<HibernateStatusItem[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    let inFlight = false;
+    const load = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const result = await call({});
+        if (alive) setHibernate(result.hibernate);
+      } catch {
+        // Keep the last known hibernation state when the host is unreachable.
+      } finally {
+        inFlight = false;
+      }
+    };
+    void load();
+    const timer = setInterval(() => void load(), 60_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [call]);
+
+  return hibernate;
 }
 
 function remaining(wakeAt: number | null): string {
@@ -415,7 +338,8 @@ export function UsageMatrix({
   large?: boolean;
   onOpen?: () => void;
 }) {
-  const { rows, hibernate, updatedAt, error } = useSnapshot();
+  const { rows, updatedAt, error, ready } = useUsageRows();
+  const hibernate = useHibernate();
   const now = Date.now();
   const sleeping = hibernate
     .map((item) => {
@@ -450,7 +374,7 @@ export function UsageMatrix({
             letterSpacing: 0.6,
           }}
         >
-          USAGE
+          USAGE · % LEFT
         </Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: headerFont }}>
           {error ? "offline" : updatedAt ? "live" : "loading"}
@@ -477,7 +401,7 @@ export function UsageMatrix({
 
       {rows.length === 0 ? (
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: bodyFont }}>
-          {error ? "Usage unavailable" : "Loading usage…"}
+          {error ? "Usage unavailable" : ready ? "No usage data" : "Loading usage…"}
         </Text>
       ) : (
         rows.map((row) => (
@@ -559,10 +483,11 @@ export function UsageMatrixScreen({ theme, layout }: PluginScreenProps) {
       </Text>
       <UsageMatrix theme={theme} large />
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-        One row per provider and account, one column per window. Each percentage is what is left
-        before the limit, green when there is room and red when little remains; the time under it
-        is how long until that window resets. Gray cells have no data for that window; 😴 marks a
-        hibernate hook currently sleeping. Data refreshes every 60 seconds.
+        One row per provider and account across connected hosts, one column per window. Each
+        percentage is what is left before the limit, green when there is room and red when little
+        remains; the time under it is how long until that window resets. Gray cells have no data
+        for that window; 😴 marks a hibernate hook currently sleeping. Data refreshes every 60
+        seconds.
       </Text>
     </ScrollView>
   );
