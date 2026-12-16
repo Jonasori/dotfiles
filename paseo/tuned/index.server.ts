@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { snapshot } from "./server/snapshot";
+import { startUsageRefresh } from "./server/usage-refresh";
 import {
   type PaseoTitleApi,
   reconcileUntitledWorkspaceTitles,
@@ -24,6 +25,7 @@ if (!existsSync(GUARD_PATH)) {
 }
 
 export default function contribute(server: PluginServerContext) {
+  const stopUsageRefresh = startUsageRefresh();
   let reconciliationStarted = false;
   const reconcileOnce = (paseo: PaseoTitleApi) => {
     if (reconciliationStarted) return;
@@ -62,5 +64,7 @@ export default function contribute(server: PluginServerContext) {
       });
     }
   });
-  return () => {};
+  return () => {
+    stopUsageRefresh();
+  };
 }
