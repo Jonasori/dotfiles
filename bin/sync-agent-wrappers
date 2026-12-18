@@ -22,6 +22,10 @@ mkdir -p "$HOME/.pi/agent"
 ln -sf "$AGENTS" "$HOME/.pi/agent/AGENTS.md"
 ln -sf "$DOTFILES/pi/agent/APPEND_SYSTEM.md" "$HOME/.pi/agent/APPEND_SYSTEM.md"
 
+# OMP (oh-my-pi) user-level AGENTS.md.
+mkdir -p "$HOME/.omp/agent"
+ln -sf "$AGENTS" "$HOME/.omp/agent/AGENTS.md"
+
 # OpenAI Codex / ChatGPT agent user-level AGENTS.md.
 mkdir -p "$HOME/.codex"
 ln -sf "$AGENTS" "$HOME/.codex/AGENTS.md"

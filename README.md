@@ -158,9 +158,9 @@ re-run it.
 
 Agent instruction files are the exception. `~/.claude/CLAUDE.md`,
 `~/.codex/AGENTS.md`, `~/.pi/agent/AGENTS.md`, `~/.pi/agent/APPEND_SYSTEM.md`,
-and `~/.gemini/AGENTS.md` belong to `bin/sync-agent-wrappers`, which
-`bootstrap.sh` calls; adding `link` lines for them here makes the two scripts
-fight.
+`~/.omp/agent/AGENTS.md`, and `~/.gemini/AGENTS.md` belong to
+`bin/sync-agent-wrappers`, which `bootstrap.sh` calls; adding `link` lines for
+them here makes the two scripts fight.
 
 ### Model preference is hidden from git
 
