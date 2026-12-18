@@ -66,6 +66,7 @@ export const PROVIDER_LABELS: Record<string, string> = {
 };
 
 const HIDDEN_SOURCES: Record<string, true> = { codex: true };
+const HIDDEN_ROWS: Record<string, true> = { "claude:weekly_model_fable": true };
 
 function providerRank(sourceId: string): number {
   if (sourceId === "claude") return 0;
@@ -244,6 +245,7 @@ export function buildRows(reports: readonly ReportEntry[]): Row[] {
       const remaining = remainingPctOf(window);
       if (remaining === null) continue;
       const identity = rowIdentity(entry, window);
+      if (HIDDEN_ROWS[identity.key]) continue;
       const row =
         rows.get(identity.key) ??
         ({
